@@ -10,7 +10,8 @@ trap 'rm -rf "$stage"' EXIT
 trap 'exit 1' HUP INT TERM
 
 app="$stage/mbcc.app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+install -m 644 Resources/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 install -m 755 "$bin_dir/mbcc" "$app/Contents/MacOS/mbcc"
 install -m 644 Info.plist "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
