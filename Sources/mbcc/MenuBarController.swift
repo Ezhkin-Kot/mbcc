@@ -22,6 +22,7 @@ final class MenuBarController: NSObject, NSWindowDelegate {
                                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
     private let visibility = MenuPanelVisibility()
     private var observation: AnyCancellable?
+    private var panelAnchor: (point: CGPoint, visibleFrame: CGRect)?
 
     override init() {
         super.init()
@@ -32,6 +33,8 @@ final class MenuBarController: NSObject, NSWindowDelegate {
         panel.level = .popUpMenu
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         panel.delegate = self
+        NotificationCenter.default.addObserver(self, selector: #selector(screenParametersChanged),
+                                               name: NSApplication.didChangeScreenParametersNotification, object: nil)
         let host = NSHostingController(rootView: BatteryMenuSurface(visibility: visibility) { [weak self] size in
             self?.positionPanel(size: size)
         })
@@ -51,27 +54,56 @@ final class MenuBarController: NSObject, NSWindowDelegate {
 
     @objc private func togglePanel(_ sender: NSStatusBarButton) {
         if panel.isVisible {
-            panel.orderOut(sender)
-        } else {
-            guard let view = panel.contentViewController?.view else { return }
-            visibility.isVisible = true
-            positionPanel(size: view.fittingSize)
-            panel.makeKeyAndOrderFront(sender)
+            hidePanel()
+            return
         }
+        guard let view = panel.contentViewController?.view, let anchor = currentAnchor(for: sender) else { return }
+        let fitting = view.fittingSize
+        panelAnchor = anchor
+        visibility.isVisible = true
+        positionPanel(size: fitting.width > 0 && fitting.height > 0 ? fitting : panel.frame.size)
+        panel.makeKeyAndOrderFront(sender)
     }
 
-    func windowDidResignKey(_ notification: Notification) {
-        panel.orderOut(nil)
+    func windowDidResignKey(_ notification: Notification) { hidePanel() }
+
+    @objc private func screenParametersChanged() { hidePanel() }
+
+    private func hidePanel() {
+        panelAnchor = nil
         visibility.isVisible = false
+        if panel.isVisible { panel.orderOut(nil) }
+    }
+
+    private func currentAnchor(for button: NSStatusBarButton) -> (point: CGPoint, visibleFrame: CGRect)? {
+        let screens = NSScreen.screens
+        let pointer = NSEvent.mouseLocation
+        // If AppKit hasn't updated the status item after a display change, a menu
+        // bar click still identifies the right display and a usable horizontal anchor.
+        let clickScreen: NSScreen? = switch NSApp.currentEvent?.type {
+        case .leftMouseUp, .leftMouseDown:
+            screens.first { $0.frame.contains(pointer) && pointer.y >= $0.visibleFrame.maxY }
+        default: nil
+        }
+        if let window = button.window {
+            let rect = window.convertToScreen(button.convert(button.bounds, to: nil))
+            let center = CGPoint(x: rect.midX, y: rect.midY)
+            if let screen = screens.first(where: { $0.frame.contains(center) }),
+               rect.width > 0, rect.height > 0, rect.maxY >= screen.visibleFrame.maxY,
+               clickScreen == nil || rect.insetBy(dx: -2, dy: -2).contains(pointer) {
+                return (CGPoint(x: rect.midX, y: rect.minY), screen.visibleFrame)
+            }
+        }
+        guard let screen = clickScreen else { return nil }
+        return (CGPoint(x: pointer.x, y: screen.visibleFrame.maxY), screen.visibleFrame)
     }
 
     private func positionPanel(size: CGSize) {
-        guard visibility.isVisible, size.width > 0, size.height > 0,
-              let button = item.button, let window = button.window, let screen = window.screen else { return }
-        let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
-        let frame = screen.visibleFrame
-        let x = min(max(anchor.midX - size.width / 2, frame.minX + 6), frame.maxX - size.width - 6)
-        let y = min(anchor.minY, frame.maxY) - size.height - 5
+        guard visibility.isVisible, size.width.isFinite, size.height.isFinite,
+              size.width > 0, size.height > 0, let anchor = panelAnchor else { return }
+        let frame = anchor.visibleFrame
+        let x = max(frame.minX + 6, min(anchor.point.x - size.width / 2, frame.maxX - size.width - 6))
+        let y = min(anchor.point.y, frame.maxY) - size.height - 5
         let target = CGRect(origin: CGPoint(x: x, y: y), size: size)
         if panel.frame != target {
             panel.setFrame(target, display: panel.isVisible)
