@@ -57,11 +57,17 @@ final class MenuBarController: NSObject, NSWindowDelegate {
             hidePanel()
             return
         }
-        guard let view = panel.contentViewController?.view, let anchor = currentAnchor(for: sender) else { return }
-        let fitting = view.fittingSize
+        guard let host = panel.contentViewController as? NSHostingController<BatteryMenuSurface>,
+              let anchor = currentAnchor(for: sender) else { return }
+        BatteryMonitor.shared.refresh()
+        host.view.layoutSubtreeIfNeeded()
+        // The window's fittingSize can reflect its previous frame, not the SwiftUI
+        // content, when the panel is reopened after display sleep.
+        let size = host.sizeThatFits(in: CGSize(width: panel.frame.width, height: anchor.visibleFrame.height))
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return }
         panelAnchor = anchor
         visibility.isVisible = true
-        positionPanel(size: fitting.width > 0 && fitting.height > 0 ? fitting : panel.frame.size)
+        positionPanel(size: size)
         panel.makeKeyAndOrderFront(sender)
     }
 

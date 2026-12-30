@@ -39,6 +39,22 @@ struct BatteryChecks {
         check(charging.adapterRating == 65, "adapter rating is separate from input")
         let missing = PowerReadings(properties: [:], adapter: nil, onExternalPower: true)
         check(missing.systemLoad == nil && missing.batteryFlow == nil, "missing sensors are not zero")
+        func atCharge(_ percent: Int, charging: Bool) -> BatteryStatus {
+            BatteryStatus(values: [kIOPSCurrentCapacityKey: percent, kIOPSMaxCapacityKey: 100,
+                                   kIOPSPowerSourceStateKey: kIOPSACPowerValue, kIOPSIsChargingKey: charging])
+        }
+        var topUp = TopUpCycle(limit: 85)
+        topUp.observe(nil)
+        topUp.observe(unplugged)
+        topUp.observe(atCharge(99, charging: false))
+        topUp.observe(atCharge(100, charging: true))
+        check(!topUp.shouldRestore, "top-up waits until 100% and no longer charging")
+        topUp.observe(atCharge(100, charging: false))
+        topUp.observe(atCharge(99, charging: true))
+        check(topUp.shouldRestore, "completion remains latched while restoring the saved limit")
+        let saved = try! JSONEncoder().encode(topUp)
+        let resumed = try! JSONDecoder().decode(TopUpCycle.self, from: saved)
+        check(resumed.limit == 85 && resumed.shouldRestore, "restart preserves the original limit and latched completion")
         print("Battery checks passed.")
     }
 

@@ -22,6 +22,36 @@ actor ChargeControl {
     static let shared = ChargeControl()
     private var client: NSObject?
     private var unsupported = false
+    private let topUpKey = "mbcc.pendingTopUp"
+
+    private var pendingTopUp: TopUpCycle? {
+        get {
+            guard let data = UserDefaults.standard.data(forKey: topUpKey) else { return nil }
+            return try? JSONDecoder().decode(TopUpCycle.self, from: data)
+        }
+        set {
+            UserDefaults.standard.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: topUpKey)
+        }
+    }
+
+    func hasPendingTopUp() -> Bool { pendingTopUp != nil }
+
+    func finishTopUpIfNeeded() throws {
+        guard var cycle = pendingTopUp else { return }
+        if !cycle.shouldRestore {
+            let state = try read()
+            cycle.observe(BatteryStatus.read())
+            // An already restored cap or another lower cap selected in Settings wins.
+            if !state.overrideActive && state.limit != 100 {
+                pendingTopUp = nil
+                return
+            }
+            guard cycle.shouldRestore else { return }
+            pendingTopUp = cycle
+        }
+        _ = try restoreChargeLimit(cycle.limit)
+        pendingTopUp = nil
+    }
 
     // Keep the Objective-C framework loaded for the lifetime of the process.
     private static let frameworkLoaded = dlopen(
@@ -60,6 +90,12 @@ actor ChargeControl {
     }
 
     func setLimit(_ limit: Int) throws -> ChargeConfiguration {
+        let state = try writeLimit(limit)
+        pendingTopUp = nil
+        return state
+    }
+
+    private func writeLimit(_ limit: Int) throws -> ChargeConfiguration {
         let before = try read()
         guard before.availableLimits.contains(limit), !before.overrideActive else { throw Failure.invalidState }
         if limit == before.limit { return before }
@@ -72,10 +108,17 @@ actor ChargeControl {
 
     func chargeToFull() throws -> ChargeConfiguration {
         let before = try read()
-        guard before.canChargeToFull else {
+        guard before.canChargeToFull, let limit = before.limit else {
             throw Failure.rejected("macOS does not currently offer a one-time full charge.")
         }
-        try toggleManualLimit("temporarilyDisableMCL:", operation: "Charge to full")
+        // Save before changing the system policy so a restart can't lose the old cap.
+        pendingTopUp = TopUpCycle(limit: limit)
+        do {
+            try toggleManualLimit("temporarilyDisableMCL:", operation: "Charge to full")
+        } catch {
+            if (try? read().overrideActive) == false { pendingTopUp = nil }
+            throw error
+        }
         let after = try read()
         guard after.overrideActive else {
             throw Failure.rejected("macOS did not confirm the temporary full charge.")
@@ -84,14 +127,29 @@ actor ChargeControl {
     }
 
     func cancelFullCharge() throws -> ChargeConfiguration {
-        let before = try read()
-        guard before.overrideActive else { return before }
-        try toggleManualLimit("enableMCL:", operation: "Restore charge limit")
-        let after = try read()
-        guard !after.overrideActive, let limit = after.limit, limit < 100 else {
+        let after = try restoreChargeLimit(pendingTopUp?.limit)
+        pendingTopUp = nil
+        return after
+    }
+
+    private func restoreChargeLimit(_ savedLimit: Int?) throws -> ChargeConfiguration {
+        var state = try read()
+        if state.overrideActive {
+            try toggleManualLimit("enableMCL:", operation: "Restore charge limit")
+            state = try read()
+        } else if savedLimit == nil {
+            return state
+        }
+        guard !state.overrideActive else {
+            throw Failure.rejected("macOS has not ended the temporary full charge.")
+        }
+        if let savedLimit, state.limit != savedLimit {
+            state = try writeLimit(savedLimit)
+        }
+        guard let limit = state.limit, limit < 100 else {
             throw Failure.rejected("macOS did not confirm that the charge limit was restored.")
         }
-        return after
+        return state
     }
 
     private typealias ErrorPointer = UnsafeMutablePointer<Unmanaged<NSError>?>

@@ -51,6 +51,17 @@ struct BatteryStatus: Equatable, Codable {
     }
 }
 
+struct TopUpCycle: Codable {
+    let limit: Int
+    private(set) var shouldRestore = false
+
+    mutating func observe(_ status: BatteryStatus?) {
+        if status?.percentage == 100 && status?.isCharging == false {
+            shouldRestore = true
+        }
+    }
+}
+
 struct PowerReadings: Equatable, Codable {
     let adapterInput: Double?
     let systemLoad: Double?

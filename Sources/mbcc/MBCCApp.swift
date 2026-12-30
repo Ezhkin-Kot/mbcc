@@ -9,6 +9,32 @@ final class BatteryMonitor: ObservableObject {
     @Published private(set) var status = BatteryStatus.read()
     @Published private(set) var expectedCharging: Bool?
     private var verification: Task<Void, Never>?
+    private var topUpWatch: Task<Void, Never>?
+    @Published private(set) var topUpRestoreError: String?
+
+    func watchTopUp() {
+        topUpWatch?.cancel()
+        topUpWatch = Task {
+            let control = ChargeControl.shared
+            while !Task.isCancelled {
+                let pending = await control.hasPendingTopUp()
+                guard !Task.isCancelled else { return }
+                guard pending else {
+                    topUpRestoreError = nil
+                    return
+                }
+                do {
+                    try await control.finishTopUpIfNeeded()
+                    guard !Task.isCancelled else { return }
+                    topUpRestoreError = nil
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    topUpRestoreError = "Could not check or restore the Top Up limit: \(error.localizedDescription)"
+                }
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            }
+        }
+    }
 
     func predictCharging(_ expected: Bool?) {
         verification?.cancel()
@@ -64,6 +90,7 @@ struct MBCCEntry {
             let app = NSApplication.shared
             app.setActivationPolicy(.accessory)
             let menuBar = MenuBarController()
+            BatteryMonitor.shared.watchTopUp()
             withExtendedLifetime(menuBar) { app.run() }
         }
     }
@@ -142,7 +169,10 @@ private struct BatteryPanel: View {
             case .cancelTopUp: battery.predictCharging(false)
             }
             Task { [self] in
-                defer { updatingCharge = false }
+                defer {
+                    updatingCharge = false
+                    battery.watchTopUp()
+                }
                 do {
                     switch action {
                     case .setLimit(let limit):
@@ -322,7 +352,7 @@ private struct BatteryPanel: View {
             } else if panel.chargeError == nil {
                 Text("Reading charge limit…").foregroundStyle(.secondary)
             }
-            if let error = panel.chargeError {
+            if let error = panel.chargeError ?? battery.topUpRestoreError {
                 Text(error).font(.caption).foregroundStyle(.secondary)
             }
         }
